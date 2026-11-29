@@ -3,7 +3,7 @@ import json
 import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation
-from preview_kitten import ROOT, ctx, gl, program, vbuf, vao, fur, pose, sample, unit
+from preview_kitten import ROOT, ctx, gl, program, vbuf, vao, fur, pose, sample, unit, inhale_at
 
 folder=ROOT/"Assets/LivingRoom"
 # Match CatRoomScenery.kittenScale (the ball and the rig share the same parent).
@@ -51,14 +51,15 @@ def texture(key):
 
 
 def render_room(night, size=(410,520), cat=(0,0), heading=-.54, clip="idle", t=.08, ball=None,
-                frame=None, ball_rotation=None, lesson=False, elevation=0):
+                frame=None, ball_rotation=None, lesson=False, elevation=0, rug="Kilim"):
     w,h=size
     cat=np.array(cat)*KITTEN_SCALE
     if ball is not None: ball=np.array(ball)*KITTEN_SCALE
-    focus=cat[0]*.4 if ball is None else cat[0]*.38+ball[0]*.15
-    half=max(1.60 if ball is None else 2.10,abs(cat[0]-focus)+1.47*KITTEN_SCALE)
-    if ball is not None: half=max(half,abs(ball[0]-focus)+.22)
-    slope=max(1.48,half*h/w)/5.5
+    foreground=np.clip(cat[1]/2.6,0,1)
+    slope=min(.62 if ball is not None else .53+.09*foreground,.56*h/w)
+    focus=cat[0]*(.52+.44*foreground) if ball is None else cat[0]*.94+np.clip((ball[0]-cat[0])*.24,-.42,.42)
+    limit=max(0,6.88-10.9*slope*w/h)
+    focus=np.clip(focus,-limit,limit)
     eye=np.array([focus,2.20,6.30])
     if lesson:
         eye=np.array([focus,1.34,4.05])*KITTEN_SCALE; slope=max(np.tan(np.deg2rad(37)/2)*h/w,.23)
@@ -70,14 +71,30 @@ def render_room(night, size=(410,520), cat=(0,0), heading=-.54, clip="idle", t=.
     buf=ctx.simple_framebuffer((w*2,h*2),components=4)
     buf.use();ctx.clear(.43,.39,.34,1,depth=1)
     scene["camera"].write(camera);scene["night"].value=float(night);scene["shadow"].value=False
-    files={"rug":"Kilim.jpg","linen":"Linen.jpg","oak":"Oak.jpg","window":"StreetNight.jpg" if night else "StreetDay.jpg"}
+    files={"rug":rug+".jpg","linen":"Linen.jpg","oak":"Oak.jpg","window":"StreetNight.jpg" if night else "StreetDay.jpg"}
     for part in layout["parts"]:
         key=part["material"]
         texture(files.get(key)).use()
         scene["kind"].value={"window":1,"shade":2}.get(key,0)
         room.render(first=part["first"],vertices=part["count"])
+    if not lesson:
+        # Standalone SceneKit planes added by RoomVisitors after loading the room.
+        for name,x,width,height in [("MonaLisa",-1.63,.61,.92),("CreationOfAdam",.30,1.67,.78)]:
+            for border in (True,False):
+                dx=width/2+(.05 if border else 0)
+                dy=height/2+(.05 if border else 0)
+                z=-2.99 if border else -2.985
+                points=[[x-dx,4.34-dy,z],[x+dx,4.34-dy,z],[x-dx,4.34+dy,z],[x+dx,4.34+dy,z]]
+                tint=[.43,.27,.19] if border else [1,1,1]
+                quad=np.c_[points,np.tile([0,0,1],(4,1)),[[0,0],[1,0],[0,1],[1,1]],np.tile(tint,(4,1))].astype("f")
+                vb=ctx.buffer(quad.tobytes())
+                plane=ctx.vertex_array(scene,[(vb,"3f 3f 2f 3f","p","n","uv","col")])
+                texture(None if border else name+".jpg").use()
+                scene["kind"].value=1
+                plane.render(mode=gl.TRIANGLE_STRIP)
+                plane.release();vb.release()
     # The kitten pose, coat UVs and skin weights come directly from the packaged model.
-    mesh=pose(sample(clip,t) if frame is None else frame)
+    mesh=pose(sample(clip,t) if frame is None else frame,inhale_at(clip,t,loop=lesson))
     rotation=Rotation.from_euler("y",heading).as_matrix()
     mesh[:,:3]=KITTEN_SCALE*(mesh[:,:3]@rotation.T)+[cat[0],elevation,cat[1]]
     mesh[:,3:6]=mesh[:,3:6]@rotation.T
@@ -114,7 +131,8 @@ def render_room(night, size=(410,520), cat=(0,0), heading=-.54, clip="idle", t=.
     return image.resize(size,Image.Resampling.LANCZOS)
 
 if __name__=="__main__":
-    out=Image.new("RGB",(820,520))
-    out.paste(render_room(False),(0,0))
-    out.paste(render_room(True,cat=(-.70,.09),heading=1.30,clip="trot",t=.13,ball=(1.78,.53)),(410,0))
+    size=(390,660)
+    out=Image.new("RGB",(size[0]*2,size[1]))
+    out.paste(render_room(False,size=size),(0,0))
+    out.paste(render_room(True,size=size,cat=(-2.1,1.3),heading=1.30,clip="gallop",t=.13,ball=(1.78,.53),rug="KilimRosettes"),(size[0],0))
     out.save(ROOT/"Previews/SittingRoom.jpg",quality=94)

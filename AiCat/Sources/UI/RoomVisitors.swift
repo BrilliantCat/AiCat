@@ -5,36 +5,40 @@ import UIKit
 @MainActor
 final class RoomVisitors {
     let mouse = SCNNode()
-    let burrow = SIMD3<Float>(2.78, 0, -2.98)
+    let burrow = SIMD3<Float>(2.46, 0, -2.935)
+    static let poufX: Float = -3.36
+    static let planterX: Float = 3.44
     private let root: SCNNode
     private var tail: SCNNode?
     private var elapsed: Float = 0
     private var lastPoint = SIMD3<Float>.zero
     private var path: [SIMD3<Float>] = []
-    let captionAnchor = SIMD3<Float>(1.97, 3.02, -2.92)
+    private static let handsX: Float = 0.30
+    let captionAnchor = SIMD3<Float>(RoomVisitors.handsX, 4.12, -2.92)
 
     init(scene: SCNScene) {
         root = scene.rootNode
-        for (x, art) in [(-3.24, "StreetNight"), (1.97, "StreetDay")] {
-            let frame = SCNBox(width: 1.63, height: 1.12, length: 0.07, chamferRadius: 0.03)
+        // Both originals sit above the curtain rail (Y = 3.76).
+        let prints: [(String, Float, CGFloat, CGFloat)] = [
+            ("MonaLisa", -1.63, 0.61, 0.92), ("CreationOfAdam", Self.handsX, 1.67, 0.78)
+        ]
+        for (art, x, width, height) in prints {
+            let frame = SCNBox(width: width + 0.10, height: height + 0.10, length: 0.07, chamferRadius: 0.014)
             frame.firstMaterial?.diffuse.contents = UIColor.brown
             let node = SCNNode(geometry: frame)
-            node.simdPosition = [Float(x), 3.24, -3.025]
+            node.name = "GalleryFrame"
+            node.simdPosition = [x, 4.34, -3.025]
             root.addChildNode(node)
             if let url = Bundle.main.url(forResource: art, withExtension: "jpg", subdirectory: "LivingRoom") {
-                let canvas = SCNPlane(width: 1.51, height: 1.01)
+                let canvas = SCNPlane(width: width, height: height)
                 canvas.firstMaterial?.diffuse.contents = UIImage(contentsOfFile: url.path)
                 canvas.firstMaterial?.lightingModel = .constant
                 let printNode = SCNNode(geometry: canvas)
+                printNode.name = "GalleryFrame"
                 printNode.position.z = 0.04
                 node.addChildNode(printNode)
             }
         }
-        let basket = SCNCylinder(radius: 0.34, height: 0.43)
-        basket.firstMaterial?.diffuse.contents = UIColor(red: 0.63, green: 0.36, blue: 0.19, alpha: 1)
-        let basketNode = SCNNode(geometry: basket)
-        basketNode.simdPosition = [-2.64,0.215,-1.7]
-        root.addChildNode(basketNode)
         func oval(_ parent: SCNNode, _ at: SIMD3<Float>, _ scale: SIMD3<Float>, _ color: UIColor) -> SCNNode {
             let mesh = SCNSphere(radius: 1)
             mesh.segmentCount = 12
@@ -45,18 +49,23 @@ final class RoomVisitors {
             parent.addChildNode(node)
             return node
         }
-        let planter = SCNNode(geometry: SCNCone(topRadius: 0.23, bottomRadius: 0.15, height: 0.38))
-        planter.geometry?.firstMaterial?.diffuse.contents = UIColor(red: 0.65, green: 0.33, blue: 0.23, alpha: 1)
-        planter.simdPosition = [2.38,0.19,-2.45]
-        root.addChildNode(planter)
-        for i in 0..<9 {
-            let angle = Float(i) * 2.4
-            let leaf = oval(planter,[0.14*cos(angle),0.40,0.14*sin(angle)], [0.071,0.26,0.044],
-                            UIColor(red: 0.26, green: 0.49, blue: 0.32, alpha: 1))
-            leaf.simdEulerAngles = [0.56*sin(angle),0,-0.56*cos(angle)]
+        // The arch stands proud of the skirting so the entrance can be seen and tapped.
+        for rim in [true, false] {
+            let radius: CGFloat = rim ? 0.176 : 0.143
+            let shape = UIBezierPath()
+            shape.flatness = 0.004
+            shape.move(to: CGPoint(x: -radius, y: 0))
+            shape.addArc(withCenter: CGPoint(x: 0, y: 0.07), radius: radius,
+                         startAngle: .pi, endAngle: 0, clockwise: false)
+            shape.addLine(to: CGPoint(x: radius, y: 0))
+            shape.close()
+            let arch = SCNShape(path: shape, extrusionDepth: 0.008)
+            arch.firstMaterial?.diffuse.contents = rim ? UIColor.brown : UIColor(white: 0.065, alpha: 1)
+            let door = SCNNode(geometry: arch)
+            door.name = "MouseDoor"
+            door.simdPosition = burrow + SIMD3(0,0,rim ? 0 : 0.012)
+            root.addChildNode(door)
         }
-        let hole = oval(root, burrow + SIMD3(0,0.08,0), [0.16,0.14,0.025], .black)
-        hole.name = "MouseDoor"
         root.addChildNode(mouse)
         mouse.isHidden = true
         let fur = UIColor.systemGray
@@ -73,8 +82,8 @@ final class RoomVisitors {
         elapsed = 0
         lastPoint = burrow
         let offset = Float.random(in: -0.28...0.28)
-        path = [burrow,[2.75,0,-0.85],[1.1,0,0.8+offset],[-1.7,0,0.1],[-2.25,0,1.1],
-                [0.4,0,1.6+offset],[2.75,0,-0.85],burrow]
+        path = [burrow,[burrow.x,0,-0.85],[1.1,0,0.8+offset],[-1.7,0,0.1],[-2.25,0,1.1],
+                [0.4,0,1.6+offset],[burrow.x,0,-0.85],burrow]
         mouse.simdPosition = burrow
         mouse.isHidden = false
     }

@@ -47,7 +47,21 @@ vao=ctx.vertex_array(program,[(vbuf,"3f 3f 3f","pos","normal","coat"),(uvbuf,"2f
 def unit(a):return a/np.linalg.norm(a)
 
 
-def pose(frame):
+def inhale_at(clip, time, loop=False):
+    seconds=model["clips"][clip]["seconds"]
+    if clip=="breath": cycle=seconds
+    elif clip in ("gallop","pounce"): cycle=1.45
+    elif clip in ("walk","trot","play","scratch"): cycle=2.25
+    elif clip in ("sleep","curl"): cycle=4.2
+    else: cycle=3.4
+    if loop:
+        # Short repeating fallback sheets cannot contain a full quiet breath.
+        if seconds<cycle*.65: return .4
+        cycle=seconds/max(1,round(seconds/cycle))
+    return .5-.5*np.cos(2*np.pi*time/cycle)
+
+
+def pose(frame, inhale=0):
     quats=np.array(frame[4:]).reshape(-1,4)
     M=Rotation.from_quat(quats).as_matrix()
     pos=origins.copy();pos[0]+=frame[:3]
@@ -60,6 +74,9 @@ def pose(frame):
                 rest[2]-=(1-frame[3])*.046
             pos[i]=pos[parent]+M[parent]@rest
             M[i]=M[parent]@M[i]
+    # Apply to the skin palette after FK, as in CatMotionRig.RibcageSurface.
+    chest=model["bones"].index("chest")
+    M[chest]=M[chest]@np.diag([1+.085*inhale,1+.053*inhale,1])
     xyz=np.zeros((len(v),3))
     n=np.zeros_like(xyz)
     normals=np.linalg.inv(M).transpose(0,2,1)
@@ -97,7 +114,7 @@ def sample(clip,t):
     return mix(frames[i],frames[(i+1)%len(frames)],at%1)
 
 
-def render(frame,azimuth,size=(440,360),span=2.08,offset=0,transparent=False,target=(0,.74,-.15)):
+def render(frame,azimuth,size=(440,360),span=2.08,offset=0,transparent=False,target=(0,.74,-.15),inhale=0):
     W,H=size
     buf=ctx.simple_framebuffer((W*2,H*2),components=4)
     buf.use();ctx.clear(0,0,0,0,depth=1)
@@ -109,7 +126,7 @@ def render(frame,azimuth,size=(440,360),span=2.08,offset=0,transparent=False,tar
     mat=np.eye(4);mat[:3,:3]=basis;mat[:3,3]=-basis@target
     mat[0,3]+=offset
     program["camera"].write(mat.T.astype("f").tobytes())
-    mesh=pose(frame);vbuf.write(mesh.tobytes())
+    mesh=pose(frame,inhale);vbuf.write(mesh.tobytes())
     if not transparent:
         program["shadow"].value=True;vao.render()
         shade=Image.frombytes("RGBA",buf.size,buf.read(components=4,alignment=1)).getchannel("A").transpose(Image.Transpose.FLIP_TOP_BOTTOM)

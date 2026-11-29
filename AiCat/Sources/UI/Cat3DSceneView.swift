@@ -99,7 +99,7 @@ public struct Cat3DSceneView: UIViewRepresentable {
         cameraNode.position = inRoom ? SCNVector3(0, 2.20, 6.3) : SCNVector3(0, 1.05, 4)
         cameraNode.camera?.projectionDirection = .vertical
         cameraNode.camera?.fieldOfView = inRoom ? 46 : 38
-        cameraNode.look(at: SCNVector3(0, 0.83, 0))
+        cameraNode.look(at: SCNVector3(0, inRoom ? 1.02 : 0.83, 0))
         scnView.pointOfView = cameraNode
         rootNode.addChildNode(cameraNode)
         
@@ -423,12 +423,14 @@ public struct Cat3DSceneView: UIViewRepresentable {
         weak var view: SCNView?
         private var game = CatBallGame()
         private var focusX: Float = 0
-        private var fieldWidth: Float = 3.20
+        private var verticalSlope: Float = 0.53
         var clock: CADisplayLink?
         var baseMotion: CatMotion = .idle {
             didSet {
                 if baseMotion != oldValue {
-                    endVisit()
+                    if restingPlace != nil && (baseMotion == .purr || baseMotion == .idle) { return }
+                    if visit == .hide { leaveHidingSpot() }
+                    else if visit != .leaveHide && visit != .descend { endVisit() }
                     holdingCat = false
                     destination = nil
                     resetGame()
@@ -441,21 +443,34 @@ public struct Cat3DSceneView: UIViewRepresentable {
         private var speed: Float = 0
         private var previousFrame: CFTimeInterval?
         private var holdingCat = false
-        enum Visit { case mouse, scratch, sofa, window, hide, nudge, recall, descend }
+        enum Visit { case mouse, scratch, sofa, pouf, window, hide, leaveHide, nudge, recall, descend }
+        private let placeMemory = CatPlaceMemory()
+        private var restingPlace: CatRestPlace? {
+            guard arrived else { return nil }
+            switch visit {
+            case .sofa: return .sofa
+            case .pouf: return .pouf
+            case .window: return .window
+            default: return nil
+            }
+        }
         private var visit: Visit?
         private var nextVisit: (Visit, SIMD3<Float>?)?
         private var arrived = false
         private var targetWorld = SIMD3<Float>.zero
         private var jumpStart: SIMD3<Float>?
         private var visitTime: Float = 0
-        private var autonomousTime: Float = 0
+        private var nextRest: Float = 12
         var visitors: RoomVisitors?
         private var hideIndex = Int.random(in: 0..<4)
+        private var waypoints: [SIMD3<Float>] = []
+        private var returnPath: [SIMD3<Float>] = []
         private var mouseCountdown: Float = 35
         var bird: WindowBird?
         var lastOutfit: String?
         private var birdClock: Float = 0
         private var sign: SCNNode?
+        private var peekTime: Float = 0
         private var effect: AVAudioPlayer?
         var lastExecutedToken: String = ""
         private var lastStroke: TimeInterval = 0
@@ -487,24 +502,30 @@ public struct Cat3DSceneView: UIViewRepresentable {
             guard let view, let cameraNode = view.pointOfView, let camera = cameraNode.camera,
                   let traveller, view.bounds.height > 0, view.bounds.width > 0 else { return }
             let position = traveller.simdWorldPosition
-            let catX = position.x
             let ballX = game.ball.x * CatRoomScenery.kittenScale
             let playing = game.phase != .idle
-            let following = 0.40 + 0.16 * min(1, max(0, position.z / 2))
-            let desiredX = playing ? catX * 0.38 + ballX * 0.15 : catX * following
-            let alpha = dt.map { 1 - exp(-3 * $0) } ?? 1
-            focusX += (desiredX - focusX) * alpha
-            let desiredWidth: Float = playing ? 6.90 : visit == .hide ? 5.50 : 3.20
-            fieldWidth += (desiredWidth - fieldWidth) * alpha
-            // Foreground subjects occupy more of the image at the same world-space width.
-            let perspective = max(1, 5.5 / max(2, 6.30 - position.z))
-            var half = max(fieldWidth / 2, (abs(catX - focusX) + 1.47 * CatRoomScenery.kittenScale) * perspective)
-            if playing { half = max(half, (abs(ballX - focusX) + 0.22) * max(1, 5.5 / (6.3 - game.ball.y * CatRoomScenery.kittenScale))) }
-            half = min(half, playing ? 6.7 : 2.85)
             let aspect = Float(view.bounds.width / view.bounds.height)
-            camera.fieldOfView = CGFloat(2 * atan(max(1.48, half/aspect) / 5.5) * 180 / Float.pi)
-            cameraNode.simdPosition = [focusX,2.20,6.30]
-            cameraNode.look(at: SCNVector3(focusX,1.02,0))
+            let alpha = dt.map { 1 - exp(-5 * $0) } ?? 1
+            // At the rear wall the top ray must stay below Y=6. Cap horizontal
+            // coverage separately for landscape and for resizes during a throw.
+            let maxSlope = min(0.62, 0.56 / aspect)
+            let foreground = min(1, max(0, position.z / 2.6))
+            let searching = visit == .hide && arrived
+            let desiredSlope = min(maxSlope, playing || searching ? 0.62 : 0.53 + 0.09 * foreground)
+            verticalSlope = min(maxSlope, verticalSlope + (desiredSlope - verticalSlope) * alpha)
+            let panLimit = max(0, 6.88 - 10.9 * verticalSlope * aspect)
+            // Follow the kitten first; a distant throw leads the camera by at most half a body.
+            let lead = playing ? min(0.42, max(-0.42, (ballX - position.x) * 0.24)) : 0
+            var desiredX = position.x * (playing || visit == .hide || visit == .leaveHide ? 0.94 : 0.52 + 0.44 * foreground) + lead
+            if searching, let signX = visitors?.captionAnchor.x {
+                // At the height of the painting the camera depth is about 8.7.
+                let spareWidth = max(0, 8.65 * verticalSlope * aspect - 0.90)
+                desiredX = min(signX + spareWidth, max(signX - spareWidth, desiredX))
+            }
+            focusX = min(panLimit, max(-panLimit, focusX + (desiredX - focusX) * alpha))
+            let fov = CGFloat(2 * atan(verticalSlope) * 180 / Float.pi)
+            if abs(camera.fieldOfView - fov) > 0.008 { camera.fieldOfView = fov }
+            if abs(cameraNode.position.x - focusX) > 0.0004 { cameraNode.position.x = focusX }
         }
 
         func startClock() {
@@ -528,10 +549,17 @@ public struct Cat3DSceneView: UIViewRepresentable {
                     mouseCountdown = Float.random(in: 55...90)
                     beginVisit(.mouse)
                 }
-                autonomousTime += dt
-                if autonomousTime > 75 {
-                    autonomousTime = 0
-                    beginVisit(Bool.random() ? .window : .hide)
+                nextRest -= dt
+                if nextRest <= 0 && visit == nil {
+                    nextRest = Float.random(in: 35...65)
+                    if Int.random(in: 0..<5) == 0 { beginVisit(.hide) }
+                    else {
+                        switch placeMemory.choose() {
+                        case .sofa: beginVisit(.sofa)
+                        case .pouf: beginVisit(.pouf)
+                        case .window: beginVisit(.window)
+                        }
+                    }
                 }
             }
             if parent.requestedMotion != nil { endVisit() }
@@ -542,6 +570,7 @@ public struct Cat3DSceneView: UIViewRepresentable {
             }
             var motion = baseMotion
             var strideRate: Float = 1
+            var toyDirection: SIMD2<Float>?
             let position = SIMD2<Float>(traveller.simdPosition.x, traveller.simdPosition.z)
             if parent.inRoom && baseMotion == .play && game.phase == .idle && !holdingCat {
                 game.start(at: position, facing: traveller.eulerAngles.y, repeats: true)
@@ -558,16 +587,21 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 toy.isHidden = game.phase == .idle
                 traveller.simdPosition = [game.position.x,game.leapHeight,game.position.y]
                 traveller.eulerAngles.y = game.heading
+                if !holdingCat && !toy.isHidden {
+                    let local = traveller.simdConvertPosition(toy.simdPosition, from: toy.parent)
+                    let yaw = atan2(local.x, local.z)
+                    let pitch = atan2(1.05 - local.y, max(0.45, hypot(local.x, local.z)))
+                    toyDirection = [min(0.58, max(-0.58, yaw)), min(0.39, max(-0.16, pitch))]
+                }
+                let pace = game.strideRate * CatBallGame.runSpeed
                 switch game.phase {
-                case .chasing: motion = game.strideRate * CatBallGame.runSpeed < 0.78 ? .walk : .trot
+                case .chasing, .braking: motion = CatMotion.gait(speed: pace)
+                case .intercepting: motion = .pounce
                 case .batting: motion = .play
                 case .rollingAway, .idle: motion = .idle
                 }
-                strideRate = motion == .walk ? game.strideRate * CatBallGame.runSpeed / 0.58 : game.strideRate * CatBallGame.runSpeed / 1.38
+                strideRate = pace / (motion.strideSpeed ?? 1)
                 if game.leapPhase != nil { motion = .pounce }
-                if game.phase == .batting {
-                    traveller.simdPosition.y = max(0, sin(min(1, game.battingProgress) * .pi)) * 0.10
-                }
             } else if parent.inRoom && parent.requestedMotion == nil && baseMotion != .sleep && !holdingCat {
                 rest -= dt
                 if destination == nil && rest <= 0 && parent.isRoaming &&
@@ -591,14 +625,14 @@ public struct Cat3DSceneView: UIViewRepresentable {
                         let desiredSpeed = min(distance > 0.85 ? CatBallGame.runSpeed : 0.58, sqrt(2 * 1.6 * distance)) * alignment
                         speed += max(-2.4 * dt, min(1.6 * dt, desiredSpeed - speed))
                         let step = min(distance, dt * speed)
-                        motion = speed > 0.75 ? .trot : .walk
-                        strideRate = dt > 0 ? step / (dt * (motion == .trot ? 1.38 : 0.58)) : 0
+                        motion = CatMotion.gait(speed: speed)
+                        strideRate = dt > 0 ? step / (dt * (motion.strideSpeed ?? 1)) : 0
                         let next = position + direction * step
                         traveller.simdPosition = [next.x, 0, next.y]
                     }
                 }
             }
-            if motion != .walk && motion != .trot && game.phase == .idle {
+            if motion.strideSpeed == nil && game.phase == .idle {
                 speed = 0
                 if motion != .sleep {
                     let sideView = motion == .computer || motion == .eat || motion.isExercise
@@ -608,7 +642,8 @@ public struct Cat3DSceneView: UIViewRepresentable {
             if parent.requestedMotion == .walk { turn(traveller, to: -1.10, step: dt) }
             if holdingCat { motion = .purr }
             rig.set(motion, reduced: false)
-            rig.advance(by: dt, strideRate: strideRate, breathPhase: parent.breathStep?.phase(at: Date()), leapPhase: game.leapPhase)
+            rig.advance(by: dt, strideRate: strideRate, breathPhase: parent.breathStep?.phase(at: Date()),
+                        leapPhase: game.leapPhase, toyDirection: toyDirection, heading: traveller.eulerAngles.y)
             frameCamera(dt: dt)
         }
 
@@ -618,7 +653,11 @@ public struct Cat3DSceneView: UIViewRepresentable {
         }
 
         private func hitsCat(_ point: CGPoint, in view: SCNView) -> Bool {
-            var node = view.hitTest(point, options: nil).first?.node
+            isCat(view.hitTest(point, options: nil).first?.node)
+        }
+
+        private func isCat(_ node: SCNNode?) -> Bool {
+            var node = node
             while let hit = node {
                 if hit.name == "AiCatRoot" { return true }
                 node = hit.parent
@@ -628,8 +667,13 @@ public struct Cat3DSceneView: UIViewRepresentable {
 
         func beginVisit(_ kind: Visit, at point: SIMD3<Float>? = nil) {
             guard parent.inRoom, parent.requestedMotion == nil, baseMotion != .sleep || kind == .recall, let traveller else { return }
+            if visit == .hide || visit == .leaveHide {
+                nextVisit = (kind, point)
+                if visit == .hide { leaveHidingSpot() }
+                return
+            }
             if !parent.reduceMotion, traveller.simdWorldPosition.y > 0.10,
-               visit == .sofa || visit == .window || visit == .hide || visit == .descend {
+               visit == .sofa || visit == .pouf || visit == .window || visit == .hide || visit == .descend {
                 nextVisit = (kind, point)
                 if visit != .descend { descend() }
                 return
@@ -638,16 +682,30 @@ public struct Cat3DSceneView: UIViewRepresentable {
             resetGame()
             destination = nil
             speed = 0
-            autonomousTime = 0
             holdingCat = false
             visit = kind
             switch kind {
-            case .descend: return
+            case .descend, .leaveHide: return
             case .recall: targetWorld = .zero
             case .hide:
-                let places: [SIMD3<Float>] = [[-1.12,0.31,-2.92],[-2.64,0,-2.12],[1.11,0,-2.76],[2.29,0,-2.88]]
-                hideIndex = (hideIndex + 1) % places.count
-                targetWorld = places[hideIndex]
+                hideIndex = (hideIndex + 1) % 4
+                let p = traveller.simdWorldPosition
+                let lane = SIMD3<Float>(p.x, 0, max(-0.82, p.z))
+                returnPath = [lane]
+                if hideIndex < 2 {
+                    // Approach from the open carpet, then jump over the front of the seat.
+                    targetWorld = CatRoomScenery.sofaSeat(tappedX: hideIndex == 0 ? -1.8 : 0)
+                    waypoints = [targetWorld]
+                } else {
+                    // Round the OUTSIDE of the prop on both entry and exit.
+                    let x = hideIndex == 2 ? RoomVisitors.poufX : RoomVisitors.planterX
+                    let aisle = x + (x < 0 ? -1.02 : 1.02)
+                    waypoints = [[aisle,0,-0.82], [aisle,0,-2.66], [x,0,-2.66]]
+                }
+                if parent.reduceMotion {
+                    targetWorld = waypoints.last ?? lane
+                    waypoints.removeAll()
+                } else { targetWorld = lane }
             case .mouse:
                 if parent.reduceMotion { endVisit(); return }
                 visitors?.start()
@@ -657,6 +715,8 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 bird?.fly(reducedMotion: parent.reduceMotion)
             case .sofa:
                 targetWorld = CatRoomScenery.sofaSeat(tappedX: point?.x ?? 0)
+            case .pouf:
+                targetWorld = [RoomVisitors.poufX, 0.454, -1.75]
             case .scratch: targetWorld = CatRoomScenery.floorTarget(point ?? traveller.simdWorldPosition)
             case .nudge:
                 jumpStart = traveller.simdPosition
@@ -681,21 +741,45 @@ public struct Cat3DSceneView: UIViewRepresentable {
         private func endVisit() {
             guard visit != nil else { return }
             visitors?.mouse.isHidden = true
-            let leavingFurniture = visit == .sofa || visit == .window || visit == .hide || visit == .descend
+            let leavingFurniture = visit == .sofa || visit == .pouf || visit == .window || visit == .hide || visit == .descend
             visit = nil
             nextVisit = nil
+            waypoints.removeAll(keepingCapacity: true)
+            returnPath.removeAll(keepingCapacity: true)
             rig?.gaze = .zero
             visitTime = 0
             arrived = false
+            peekTime = 0
             jumpStart = nil
             sign?.removeFromParentNode()
             sign = nil
             effect?.stop()
             if let traveller, traveller.position.y > 0 {
                 traveller.simdPosition.y = 0
-                if leavingFurniture { traveller.simdPosition.z = -1.35 / CatRoomScenery.kittenScale }
+                if leavingFurniture { traveller.simdPosition.z = -0.82 / CatRoomScenery.kittenScale }
             }
             rest = 4
+        }
+
+        private func leaveHidingSpot() {
+            guard let traveller else { return }
+            sign?.removeFromParentNode()
+            sign = nil
+            if parent.reduceMotion {
+                let requested = nextVisit
+                traveller.simdPosition = (returnPath.first ?? .zero) / CatRoomScenery.kittenScale
+                endVisit()
+                if let (kind, point) = requested { beginVisit(kind, at: point) }
+            } else if traveller.simdWorldPosition.y > 0.05 {
+                descend()
+            } else {
+                visit = .leaveHide
+                waypoints = Array(returnPath.reversed())
+                targetWorld = waypoints.isEmpty ? CatRoomScenery.floorTarget(traveller.simdWorldPosition) : waypoints.removeFirst()
+                arrived = false
+                jumpStart = nil
+                visitTime = 0
+            }
         }
 
         private func feedback(_ sound: String) {
@@ -715,20 +799,25 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 let distance = simd_length(delta)
                 let yaw = atan2(delta.x,delta.z)
                 turn(traveller, to: yaw, step: dt * 1.5)
-                let step = min(max(0, distance-0.42), dt * 3.15 * max(0,cos(yaw-traveller.eulerAngles.y)))
+                let desired = min(3.15, sqrt(8 * max(0, distance - 0.42))) * max(0,cos(yaw-traveller.eulerAngles.y))
+                speed += min(5 * dt, max(-7 * dt, desired - speed))
+                let step = min(max(0, distance-0.42), dt * speed)
                 if distance > 0.001 { traveller.simdPosition += delta * (step/distance) }
-                rig.set(step > dt * 0.7 ? .trot : .play, reduced: false)
-                rig.advance(by: dt, strideRate: step / max(0.001,dt*1.38))
+                let pace = step / max(0.001, dt)
+                let pose: CatMotion = pace > 0.12 ? .gait(speed: pace) : .play
+                rig.set(pose, reduced: false)
+                rig.advance(by: dt, strideRate: pace / (pose.strideSpeed ?? 1), heading: traveller.eulerAngles.y)
                 return
             }
             let goal = targetWorld / scale
             let high = targetWorld.y > 0.1
             let seatHeading: Float = targetWorld.x < -1 ? 1.45 : -1.45
-            let approach = high ? SIMD3<Float>(goal.x, 0, -1.45 / scale) : goal
+            let approach = high ? SIMD3<Float>(goal.x, 0, (kind == .pouf ? -0.82 : -1.12) / scale) : goal
             let offset = approach - traveller.simdPosition
             let distance = simd_length(offset)
             var pose = CatMotion.idle
             var rate: Float = 1
+            var jumpPhase: Float?
             if kind == .nudge, let start = jumpStart {
                 visitTime += dt
                 let t = min(1, visitTime / 0.32)
@@ -739,8 +828,10 @@ public struct Cat3DSceneView: UIViewRepresentable {
             } else if kind == .descend, let start = jumpStart {
                 visitTime += dt
                 let t = min(1, visitTime / 0.55)
-                traveller.simdPosition = start + (goal - start) * t + SIMD3(0, 0.95 * t * (1-t), 0)
-                pose = .stretch
+                traveller.simdPosition = start + (goal - start) * t + SIMD3(0, 1.8 * t * (1-t), 0)
+                turn(traveller, to: 0, step: dt * 1.6)
+                pose = .pounce
+                jumpPhase = t
                 if t >= 1 {
                     let requested = nextVisit
                     traveller.simdPosition = goal
@@ -750,26 +841,36 @@ public struct Cat3DSceneView: UIViewRepresentable {
             } else if !arrived && jumpStart == nil && distance > 0.035 {
                 let yaw = atan2(offset.x, offset.z)
                 turn(traveller, to: yaw, step: dt)
-                let alignment = max(0.15, cos(yaw - traveller.eulerAngles.y))
+                let alignment = max(0, cos(yaw - traveller.eulerAngles.y))
                 let desired = min(high || distance > 1.3 ? 1.65 : 0.68, sqrt(4 * distance)) * alignment
                 speed += min(2.6 * dt, max(-3 * dt, desired - speed))
                 traveller.simdPosition += offset / distance * min(distance, speed * dt)
-                pose = speed > 0.78 ? .trot : .walk
-                rate = speed / (pose == .walk ? 0.58 : 1.38)
+                pose = CatMotion.gait(speed: speed)
+                rate = speed / (pose.strideSpeed ?? 1)
             } else if high && !arrived {
                 let start = jumpStart ?? traveller.simdPosition
                 jumpStart = start
                 visitTime += dt
                 let t = min(1, visitTime / 0.47)
-                traveller.simdPosition = start + (goal - start) * t + SIMD3(0, 1.3 * t * (1-t), 0)
-                if kind == .sofa || kind == .window { turn(traveller, to: seatHeading, step: dt * 2) }
-                pose = t > 0.70 ? .think : .stretch
+                traveller.simdPosition = start + (goal - start) * t + SIMD3(0, 2.0 * t * (1-t), 0)
+                turn(traveller, to: seatHeading, step: dt * 2)
+                pose = .pounce
+                jumpPhase = t
                 if t >= 1 { arrived = true; visitTime = 0 }
+            } else if !waypoints.isEmpty {
+                if kind == .hide && returnPath.last != targetWorld { returnPath.append(targetWorld) }
+                targetWorld = waypoints.removeFirst()
+                arrived = false
+                pose = .walk
             } else {
                 if !arrived { arrived = true; speed = 0 }
                 visitTime += dt
                 switch kind {
                 case .mouse, .descend: break
+                case .leaveHide:
+                    let requested = nextVisit
+                    endVisit()
+                    if let (kind, point) = requested { beginVisit(kind, at: point) }
                 case .recall: endVisit()
                 case .scratch:
                     pose = .scratch
@@ -777,21 +878,22 @@ public struct Cat3DSceneView: UIViewRepresentable {
                     if visitTime > 2.6 { endVisit() }
                 case .nudge: break
                 case .hide:
-                    pose = .think
-                    turn(traveller, to: -0.4, step: dt)
+                    peekTime = max(0, peekTime - dt)
+                    pose = peekTime > 0 ? .scan : .think
+                    turn(traveller, to: high ? seatHeading : (targetWorld.x < 0 ? 1.25 : -1.25), step: dt)
                     if sign == nil { showSearchSign() }
-                case .window, .sofa:
-                    pose = .think
+                case .window, .sofa, .pouf:
+                    pose = holdingCat || baseMotion == .purr ? .purr : .think
                     turn(traveller, to: seatHeading, step: dt)
-                    if kind == .window, let position = bird?.visiblePosition {
+                    if kind == .window, !holdingCat, let position = bird?.visiblePosition {
                         let local = traveller.simdConvertPosition(position, from: nil)
                         rig.gaze = [min(1,max(-1,local.x)), -min(1,max(0,local.y*0.45))]
                     }
-                    if visitTime > 16 { descend() }
+                    if visitTime > 16 && !holdingCat { descend() }
                 }
             }
             rig.set(pose, reduced: false)
-            rig.advance(by: dt, strideRate: rate)
+            rig.advance(by: dt, strideRate: rate, leapPhase: jumpPhase, heading: traveller.eulerAngles.y)
         }
 
         private func descend() {
@@ -800,32 +902,36 @@ public struct Cat3DSceneView: UIViewRepresentable {
             sign?.removeFromParentNode()
             sign = nil
             jumpStart = traveller.simdPosition
-            targetWorld = [traveller.simdWorldPosition.x, 0, -1.36]
+            targetWorld = [traveller.simdWorldPosition.x, 0, visit == .pouf ? -0.82 : -1.02]
             visit = .descend
             visitTime = 0
             arrived = false
         }
 
+        private static let searchCaption: UIImage = {
+            let size = CGSize(width: 480, height: 96)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                UIColor(white: 0.08, alpha: 0.92).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let text = "Найди кота" as NSString
+                let style: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 64), .foregroundColor: UIColor.white]
+                let bounds = text.size(withAttributes: style)
+                text.draw(at: CGPoint(x: (size.width-bounds.width)/2, y: (size.height-bounds.height)/2), withAttributes: style)
+            }
+        }()
+
         private func showSearchSign() {
-            let text = SCNText(string: "Найди кота", extrusionDepth: 0.03)
-            text.font = UIFont.systemFont(ofSize: 10, weight: .bold)
-            text.firstMaterial?.diffuse.contents = UIColor.white
-            text.firstMaterial?.lightingModel = .constant
-            let label = SCNNode(geometry: text)
-            let bounds = label.boundingBox
-            label.pivot = SCNMatrix4MakeTranslation((bounds.min.x + bounds.max.x)/2, 0, 0)
-            label.simdScale = SIMD3(repeating: 1.42 / max(1, bounds.max.x-bounds.min.x))
             guard let visitors else { return }
-            label.simdPosition = visitors.captionAnchor
-            let backing = SCNPlane(width: 1.5, height: 0.45)
-            backing.firstMaterial?.diffuse.contents = UIColor.black
+            let backing = SCNPlane(width: 1.58, height: 0.316)
+            backing.firstMaterial?.diffuse.contents = Self.searchCaption
+            backing.firstMaterial?.lightingModel = .constant
             let plate = SCNNode(geometry: backing)
-            plate.simdPosition = label.simdPosition + SIMD3(0,0.13,-0.015)
-            let group = SCNNode()
-            group.addChildNode(plate)
-            group.addChildNode(label)
-            view?.scene?.rootNode.addChildNode(group)
-            sign = group
+            plate.name = "GalleryFrame"
+            plate.simdPosition = visitors.captionAnchor
+            view?.scene?.rootNode.addChildNode(plate)
+            sign = plate
         }
 
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
@@ -833,8 +939,8 @@ public struct Cat3DSceneView: UIViewRepresentable {
             let point = gesture.location(in: view)
             guard let hit = view.hitTest(point, options: nil).first else { return }
             let p = hit.worldCoordinates
-            if hitsCat(point, in: view) {
-                if visit == .hide { descend(); feedback("Nudge") }
+            if isCat(hit.node) {
+                if visit == .hide { leaveHidingSpot(); feedback("Nudge") }
                 else { beginVisit(.nudge, at: [p.x, p.y, p.z]) }
             } else if hit.node.name == "SittingRoom", abs(p.y) < 0.035,
                       CatRoomScenery.rugX.contains(p.x), CatRoomScenery.rugZ.contains(p.z) {
@@ -842,7 +948,7 @@ public struct Cat3DSceneView: UIViewRepresentable {
             }
         }
 
-        private func moveToy(to point: CGPoint, in view: SCNView) {
+        private func moveToy(to point: CGPoint, in view: SCNView, tempo: Float = 2.2) {
             guard !parent.reduceMotion, parent.requestedMotion == nil, baseMotion != .sleep else { return }
             let near = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 0))
             let far = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 1))
@@ -852,18 +958,19 @@ public struct Cat3DSceneView: UIViewRepresentable {
             guard (0...1).contains(t) else { return }
             let target = SIMD2(near.x + (far.x - near.x) * t, near.z + (far.z - near.z) * t)
             guard CatRoomScenery.rugX.contains(target.x), CatRoomScenery.rugZ.contains(target.y), let traveller else { return }
+            guard visit != .hide && visit != .leaveHide else { return }
             endVisit()
             destination = nil
             if game.phase == .idle {
                 game.start(at: SIMD2(traveller.simdPosition.x, traveller.simdPosition.z),
                            facing: traveller.eulerAngles.y, target: target / CatRoomScenery.kittenScale,
-                           repeats: baseMotion == .play)
-            } else { game.throwBall(towards: target / CatRoomScenery.kittenScale) }
+                           repeats: baseMotion == .play, tempo: tempo)
+            } else { game.throwBall(towards: target / CatRoomScenery.kittenScale, tempo: tempo) }
         }
         
         // ПОГЛАЖИВАНИЕ СВАЙПОМ: плавное мурчание и тактильный отклик
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
-            guard visit == nil, parent.inRoom, parent.requestedMotion == nil, let view = gesture.view as? SCNView else { return }
+            guard visit == nil || restingPlace != nil, parent.inRoom, parent.requestedMotion == nil, let view = gesture.view as? SCNView else { return }
             let point = gesture.location(in: view)
             if gesture.state == .began {
                 // UIKit recognises a pan after movement. Hit-test the initial contact.
@@ -872,7 +979,11 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 if holdingCat { resetGame() }
             }
             guard holdingCat else {
-                if gesture.state == .began || gesture.state == .changed { moveToy(to: point, in: view) }
+                if visit == nil && gesture.state == .ended {
+                    let v = gesture.velocity(in: view)
+                    let tempo = 0.9 + Float(hypot(v.x, v.y) / max(1, view.bounds.width))
+                    moveToy(to: point, in: view, tempo: tempo)
+                }
                 return
             }
             rig?.gaze = [Float(point.x / max(view.bounds.width, 1) * 2 - 1),
@@ -894,6 +1005,7 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 rig?.gaze = .zero
                 if now - lastPetTime > 1 {
                     lastPetTime = now
+                    if let place = restingPlace { placeMemory.stroke(at: place) }
                     _ = TamagotchiManager.shared.petCat()
                 }
             }
@@ -907,23 +1019,35 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 // Accept a tap on the silhouette even when a basket or cushion covers the frontmost mesh.
                 let hits = view.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue])
                 if hits.contains(where: { $0.node.name == "BritishKittenSkin" }) {
-                    descend()
+                    leaveHidingSpot()
                     feedback("Nudge")
+                } else if hits.first?.node.name == "GalleryFrame" {
+                    peekTime = 1.7
+                    CatPurrFeedback.shared.respond(for: 0.42)
                 }
                 return
             }
-            if view.hitTest(point, options: nil).first?.node.name == "MouseDoor" {
+            let hit = view.hitTest(point, options: nil).first
+            if hit?.node.name == "GalleryFrame" {
+                beginVisit(.hide)
+                return
+            }
+            if hit?.node.name == "MouseDoor" {
                 beginVisit(.mouse)
                 return
             }
-            if let node = view.hitTest(point, options: nil).first?.node, bird?.owns(node) == true {
+            if let node = hit?.node, bird?.owns(node) == true {
                 if visit == .window { bird?.fly(reducedMotion: parent.reduceMotion) }
                 else { beginVisit(.window) }
                 return
             }
-            if !hitsCat(point, in: view) {
-                if let hit = view.hitTest(point, options: nil).first, hit.node.name == "SittingRoom" {
+            if !isCat(hit?.node) {
+                if let hit, hit.node.name == "SittingRoom" {
                     let p = hit.worldCoordinates
+                    if hypot(p.x - RoomVisitors.poufX, p.z + 1.75) < 0.36 && p.y > 0.05 {
+                        beginVisit(.pouf)
+                        return
+                    }
                     let local = SIMD3<Float>(p.x, p.y, p.z + 2.75) / 1.23 - SIMD3(0,0,2.75)
                     if (-1.89...0.77).contains(local.x), (1.10...2.90).contains(local.y), local.z < -2.70 {
                         if visit == .window { bird?.fly(reducedMotion: parent.reduceMotion) }
@@ -946,9 +1070,10 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 return
             }
             let now = Date().timeIntervalSince1970
-            if visit == .hide { descend(); feedback("Nudge"); return }
+            if visit == .hide { leaveHidingSpot(); feedback("Nudge"); return }
             guard now - lastPetTime > 1 else { return }
             lastPetTime = now
+            if let place = restingPlace { placeMemory.stroke(at: place) }
             _ = TamagotchiManager.shared.petCat()
         }
     }

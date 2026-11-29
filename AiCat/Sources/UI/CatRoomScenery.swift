@@ -80,7 +80,10 @@ enum CatRoomScenery {
         return on
     }
 
-    // All rooms share immutable mesh buffers. Only the lamp shade is mutable per scene.
+    static let rugPatterns = ["Kilim", "KilimChevrons", "KilimRosettes", "KilimLattice",
+                              "KilimWaves", "KilimSprigs", "KilimFans"]
+
+    // Mesh buffers are shared. Each scene owns its lamp shade and rug material.
     private static let roomMesh = loadGeometry()
     private static let nightWindow = material(for: "window", night: true)
 
@@ -120,7 +123,8 @@ enum CatRoomScenery {
     }
 
     @discardableResult
-    static func install(in scene: SCNScene, hour: Int = Calendar.current.component(.hour, from: Date())) -> Bool {
+    @MainActor
+    static func install(in scene: SCNScene, hour: Int = Calendar.current.component(.hour, from: Date()), date: Date = Date()) -> Bool {
         let night = !(7..<21).contains(hour)
         guard let template = roomMesh, let geometry = template.copy() as? SCNGeometry else { return false }
         var materials = template.materials
@@ -128,13 +132,18 @@ enum CatRoomScenery {
             if night && materials[i].name == "window" {
                 guard let nightWindow else { return false }
                 materials[i] = nightWindow
+            } else if materials[i].name == "rug" {
+                guard let rug = materials[i].copy() as? SCNMaterial else { return false }
+                materials[i] = rug
             } else if materials[i].name == "shade" {
                 guard let shade = material(for: "shade", night: night) else { return false }
                 materials[i] = shade
             }
         }
         geometry.materials = materials
-        let room = SCNNode(geometry: geometry)
+        let room = RoomNode(geometry: geometry)
+        room.updateRug(at: date)
+        room.observeClock()
         room.name = "SittingRoom"
         scene.rootNode.addChildNode(room)
         let lamp = SCNNode()
@@ -148,5 +157,28 @@ enum CatRoomScenery {
         lamp.simdPosition = furnishing(1.44, 1.55, -2.35)
         scene.rootNode.addChildNode(lamp)
         return true
+    }
+
+    final class RoomNode: SCNNode {
+        private(set) var rugIndex = 0
+
+        func updateRug(at date: Date) {
+            let index = DailySaying.index(date) % CatRoomScenery.rugPatterns.count
+            guard index != rugIndex, let rug = geometry?.material(named: "rug"),
+                  let url = CatRoomScenery.resource(CatRoomScenery.rugPatterns[index], "jpg"),
+                  let image = UIImage(contentsOfFile: url.path) else { return }
+            rug.diffuse.contents = image
+            rugIndex = index
+        }
+
+        @MainActor fileprivate func observeClock() {
+            for event in [UIApplication.significantTimeChangeNotification, UIApplication.didBecomeActiveNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(clockChanged(_:)), name: event, object: nil)
+            }
+        }
+
+        @objc private func clockChanged(_ notification: Notification) { updateRug(at: Date()) }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
     }
 }

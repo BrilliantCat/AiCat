@@ -144,6 +144,64 @@ final class AiCatTests: XCTestCase {
         XCTAssertEqual(game.phase, .idle)
     }
 
+    func testRedirectDuringJumpMakesCatMissAndRecover() {
+        for fps: Float in [20, 30, 60] {
+            var game = CatBallGame()
+            game.start(at: .zero, facing: 0, target: [4, 1.6], repeats: false, tempo: 3.6)
+            var redirected = false
+            var braked = false
+            for _ in 0..<Int(14 * fps) {
+                game.advance(by: 1 / fps)
+                if game.phase == .intercepting && !redirected {
+                    game.throwBall(towards: [-3.5, 2.5], tempo: 3.5)
+                    XCTAssertEqual(game.phase, .intercepting)
+                    redirected = true
+                }
+                if game.phase == .braking {
+                    XCTAssertEqual(game.hits, 0)
+                    braked = true
+                }
+            }
+            XCTAssertTrue(redirected && braked)
+            XCTAssertEqual(game.hits, 1)
+            XCTAssertEqual(game.phase, .idle)
+        }
+    }
+
+    func testGentleRollStaysUnderThePaw() throws {
+        var game = CatBallGame()
+        game.start(at: .zero, facing: 0, target: [0.2, 1.3], repeats: false, tempo: 1)
+        var pinned: SIMD2<Float>?
+        for _ in 0..<600 {
+            game.advance(by: 1 / 60)
+            if pinned == nil && game.phase == .batting { pinned = game.ball }
+            XCTAssertNotEqual(game.phase, .intercepting)
+        }
+        XCTAssertEqual(game.ball, try XCTUnwrap(pinned))
+        XCTAssertEqual(game.phase, .idle)
+        XCTAssertEqual(game.hits, 1)
+    }
+
+    func testRestPlaceLearnsAcrossVisitsAndGraduallyForgets() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memory = CatPlaceMemory(defaults: defaults)
+        let start = Date(timeIntervalSince1970: 10_000)
+        for second in 0..<20 {
+            memory.stroke(at: .sofa, now: start.addingTimeInterval(Double(second)))
+        }
+        XCTAssertEqual(memory.choose(now: start.addingTimeInterval(20), draw: 0.55), .pouf)
+        for second in [60, 120] {
+            memory.stroke(at: .sofa, now: start.addingTimeInterval(Double(second)))
+        }
+        let restored = CatPlaceMemory(defaults: defaults)
+        let later = start.addingTimeInterval(121)
+        XCTAssertEqual(restored.choose(now: later, draw: 0.55), .sofa)
+        XCTAssertEqual(restored.choose(now: later, draw: 0.95), .window)
+        XCTAssertEqual(restored.choose(now: later.addingTimeInterval(70 * 86_400), draw: 0.55), .pouf)
+    }
+
     func testPhoneCommandsPreserveRecipientsAndPayloads() {
         XCTAssertEqual(PhoneCommand.parse("Котик, напиши СМС маме: Я дома!"),
                        PhoneCommand(command: "sms_draft", value: "маме", detail: "Я дома!"))
@@ -280,6 +338,39 @@ final class AiCatTests: XCTestCase {
         XCTAssertEqual(LLMEngine.continuation("Привет! Я здесь.", after: "Привет!", history: old), "Привет! Я здесь.")
     }
 
+    @MainActor
+    func testGalleryPrintsAreBundledAboveTheCurtainRail() throws {
+        let scene = SCNScene()
+        _ = RoomVisitors(scene: scene)
+        let frames = scene.rootNode.childNodes.filter { $0.name == "GalleryFrame" }
+        XCTAssertEqual(frames.count, 2)
+        for frame in frames {
+            XCTAssertGreaterThan(frame.position.y + frame.boundingBox.min.y, 3.76)
+            let canvas = try XCTUnwrap(frame.childNodes.first?.geometry)
+            XCTAssertTrue(canvas.firstMaterial?.diffuse.contents is UIImage)
+        }
+    }
+
+    @MainActor
+    func testRoomRugFollowsTheSayingAcrossLocalMidnight() throws {
+        var date = Calendar.current.startOfDay(for: Date())
+        let scene = SCNScene()
+        XCTAssertTrue(CatRoomScenery.install(in: scene, date: date))
+        let room = try XCTUnwrap(scene.rootNode.childNode(withName: "SittingRoom", recursively: false) as? CatRoomScenery.RoomNode)
+        for _ in 0..<DailySaying.sayings.count {
+            let today = room.rugIndex
+            XCTAssertEqual(today, DailySaying.index(date) % CatRoomScenery.rugPatterns.count)
+            let image = try XCTUnwrap(room.geometry?.material(named: "rug")?.diffuse.contents as? UIImage)
+            date = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: date))
+            room.updateRug(at: date.addingTimeInterval(-1))
+            XCTAssertEqual(room.rugIndex, today)
+            room.updateRug(at: date)
+            XCTAssertNotEqual(room.rugIndex, today)
+            XCTAssertFalse(image === (room.geometry?.material(named: "rug")?.diffuse.contents as? UIImage))
+        }
+    }
+
+    @MainActor
     func testLivingRoomResourcesInBothLightingConditions() throws {
         for hour in [12, 23] {
             let scene = SCNScene()
@@ -379,6 +470,30 @@ final class AiCatTests: XCTestCase {
         rig.set(.walk, reduced: false)
         rig.advance(by: 0.4)
         XCTAssertGreaterThan(head.simdWorldPosition.y, standingHead - 0.10)
+    }
+
+    @MainActor
+    func testRibcageBreathesWithPlantedFeetAndTheTailRespondsToTurns() throws {
+        let cat = SCNNode(), other = SCNNode()
+        let rig = try XCTUnwrap(CatMotionRig(cat: cat, includeClothes: false))
+        let reference = try XCTUnwrap(CatMotionRig(cat: other, includeClothes: false))
+        let ribs = try XCTUnwrap(cat.childNode(withName: "RibcageSurface", recursively: true))
+        let pad = try XCTUnwrap(cat.childNode(withName: "foreL3", recursively: true))
+        let tip = try XCTUnwrap(cat.childNode(withName: "tail5", recursively: true))
+        let otherTip = try XCTUnwrap(other.childNode(withName: "tail5", recursively: true))
+        rig.set(.walk, reduced: true)
+        let contact = pad.simdWorldPosition
+        for _ in 0..<34 { rig.advance(by: 1/30, strideRate: 0, heading: 0) }
+        XCTAssertGreaterThan(ribs.simdScale.x, 1.07)
+        XCTAssertLessThan(simd_distance(contact, pad.simdWorldPosition), 0.001)
+
+        rig.set(.think, reduced: true)
+        reference.set(.think, reduced: true)
+        for step in 0..<16 {
+            rig.advance(by: 1/30, heading: Float(step) * 0.055)
+            reference.advance(by: 1/30, heading: 0)
+        }
+        XCTAssertGreaterThan(simd_distance(tip.simdWorldPosition, otherTip.simdWorldPosition), 0.035)
     }
 
     @MainActor

@@ -34,6 +34,7 @@ def write_fabric():
             field[(d<.15)&(edge>62)] = [235,193,146]
     weave = 2.4*np.sin(x*np.pi/2)+3*np.cos(y*np.pi/3)+rng.normal(0,2.8,(h,w))
     Image.fromarray(np.clip(field+weave[:,:,None],0,255).astype('uint8')).save(OUT/"Kilim.jpg",quality=89)
+    write_rug_variants(w, h, weave)
     y,x=np.indices((256,256))
     linen=237+5*np.cos(y*np.pi/2)+3*np.cos(x*np.pi/2)+rng.normal(0,4,(256,256))
     Image.fromarray(np.clip(linen,0,255).astype('uint8')).convert("RGB").save(OUT/"Linen.jpg",quality=82)
@@ -41,6 +42,52 @@ def write_fabric():
     grain=np.sin(y*.62+.9*np.sin(x*.022)+.007*x)+.55*np.sin(y*1.32+.8*np.cos(x*.018))
     wood=np.array([165,117,82])+grain[:,:,None]*np.array([9,8,6])+rng.normal(0,2,(256,768,1))
     Image.fromarray(np.clip(wood,0,255).astype('uint8')).save(OUT/"Oak.jpg",quality=87)
+
+
+def write_rug_variants(w, h, weave):
+    """Bake distinct woven motifs. Only the selected day's JPEG is needed at runtime."""
+    palettes = {
+        "Chevrons": ("#395e62", "#87a39a", "#ddb984"),
+        "Rosettes": ("#86535f", "#d39e82", "#efce9e"),
+        "Lattice": ("#485969", "#80949a", "#e6bb80"),
+        "Waves": ("#487576", "#8eb4a4", "#e4c298"),
+        "Sprigs": ("#73654a", "#a5ad83", "#efd0a3"),
+        "Fans": ("#a25e46", "#cd9471", "#efd1a4"),
+    }
+    for motif, (ground, accent, cream) in palettes.items():
+        field = Image.new("RGB", (w, h), ground)
+        pen = ImageDraw.Draw(field)
+        for row, cy in enumerate(range(0, h+1, 88)):
+            for cx in range(-120+60*(row%2), w+121, 120):
+                if motif == "Chevrons":
+                    for dy, ink in [(0, accent), (13, cream)]:
+                        pen.line([(cx-60,cy+16+dy),(cx,cy-17+dy),(cx+60,cy+16+dy)],fill=ink,width=5)
+                elif motif == "Rosettes":
+                    for angle in np.arange(8)*np.pi/4:
+                        def petal(r, side):
+                            return (cx+r*np.cos(angle)-side*np.sin(angle), cy+r*np.sin(angle)+side*np.cos(angle))
+                        pen.polygon([petal(4,0),petal(18,6),petal(31,0),petal(18,-6)],fill=accent)
+                    pen.ellipse((cx-4,cy-4,cx+4,cy+4),fill=cream)
+                elif motif == "Lattice":
+                    pen.line([(cx-60,cy),(cx,cy-44),(cx+60,cy),(cx,cy+44),(cx-60,cy)],fill=accent,width=4)
+                    pen.rectangle((cx-7,cy-7,cx+7,cy+7),outline=cream,width=3)
+                elif motif == "Waves":
+                    for dy, ink in [(0,accent),(10,cream)]:
+                        pen.line([(cx+u,cy+dy+15*np.sin(u*np.pi/60)) for u in range(-60,61,2)],fill=ink,width=4)
+                elif motif == "Sprigs":
+                    pen.line((cx-17,cy+30,cx+17,cy-30),fill=cream,width=3)
+                    for j in (-1,0,1):
+                        x,y=cx+8*j,cy-14*j
+                        pen.polygon([(x,y),(x-19,y-6),(x-23,y-18),(x-7,y-13)],fill=accent)
+                        pen.polygon([(x,y),(x+14,y+5),(x+27,y-5),(x+14,y-7)],fill=accent)
+                else:
+                    for radius in (15,24,33,42):
+                        pen.arc((cx-radius,cy-radius,cx+radius,cy+radius),180,360,
+                                fill=cream if radius==24 else accent,width=4)
+        for inset, thickness, ink in [(0,25,ground),(10,4,cream),(20,12,accent),(34,4,cream)]:
+            pen.rectangle((inset,inset,w-1-inset,h-1-inset),outline=ink,width=thickness)
+        pixels=np.asarray(field,dtype=float)+weave[:,:,None]
+        Image.fromarray(np.clip(pixels,0,255).astype("uint8")).save(OUT/("Kilim"+motif+".jpg"),quality=89)
 
 
 def street(night):
@@ -241,6 +288,18 @@ for i in range(6):
 for panel in vertices[furnishings_start:]:
     anchor=np.array([0,0,-2.75])
     panel[:,:3]=anchor+1.23*(panel[:,:3]-anchor)
+
+# Fixed props in world space. Their footprints also define the outside hide routes.
+lathe((-3.36,0,-1.75),[(.01,.01),(.26,.02),(.31,.08),(.34,.34),(.33,.40),(.28,.445),(.01,.454)],
+      (179,114,74),32,"linen")
+lathe((-3.36,.34,-1.75),[(.333,0),(.344,.012),(.338,.023)],(222,167,111),32,"linen")
+lathe((3.44,0,-1.80),[(.15,.015),(.22,.32),(.235,.36),(.235,.39),(.20,.39),(.19,.34),(.01,.34)],
+      (172,94,70),28)
+for i in range(9):
+    a=i*2.4
+    lathe((3.44+.10*np.sin(a),.55,-1.80+.10*np.cos(a)),
+          [(.004,-.21),(.052,-.06),(.067,.055),(.042,.17),(.002,.26)],
+          (72+i%3*7,119+i%4*7,82),10,scale=(1,1,.48),rot=(.53*np.cos(a),a,-.48*np.sin(a)))
 
 
 if __name__=="__main__":

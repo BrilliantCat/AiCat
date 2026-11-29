@@ -41,6 +41,32 @@ local=bind.copy()
 for i,parent in enumerate(PARENTS):
     if parent>=0:local[i]-=bind[parent]
 
+def tail_angles(motion, phase, link):
+    """Local rotations along the tail, from the muscular base to the light tip."""
+    t=2*np.pi*phase
+    u=link/(len(TAIL)-2)
+    lag=t-1.45*u
+    if motion in ("gallop","pounce"):
+        # Extend behind the haunches; pitch at the root follows the push and
+        # the distal links catch up as the forefeet take the weight.
+        drive=np.sin(lag-.52)
+        return [-.075*u+(.17-.075*u)*drive,
+                (.095+.055*u)*np.sin(lag-.93),.065*u*np.cos(lag)]
+    if motion in ("walk","trot"):
+        swing=.18 if motion=="walk" else .14
+        return [-.025*u+.080*np.cos(2*t-.65-1.2*u),
+                (swing-.05*u)*np.sin(lag+.60),.085*u*np.sin(lag-.46)]
+    if motion in ("groom","eat","computer","play","scratch","talk","scan"):
+        # A balancing sweep through the base plus a smaller answering tip curl.
+        return [.078*np.sin(lag-.4),(.19-.065*u)*np.sin(lag+.15),
+                .10*u*np.sin(2*t-1.9*u)]
+    if motion in ("breath","plank","pushUp","squat","stretch","shoulders","yoga"):
+        return [-.05*u+.087*np.cos(lag),(.11-.035*u)*np.sin(lag),
+                .072*u*np.sin(lag-.77)]
+    # A resting cat pauses between sweeps and uncurls the tip last.
+    sweep=np.sin(lag+.2)
+    return [.06*np.sin(lag-.46),.045+.17*sweep**3,.115*u*np.sin(lag-.9)]
+
 
 def frame(motion,phase):
     t=phase*2*np.pi
@@ -59,15 +85,46 @@ def frame(motion,phase):
         return u*u*(3-2*u)
     curl=0.
     root[1]=.006*wave
-    if motion in ("walk","trot"):
+    if motion=="gallop":
+        # Hind pair gathers underneath the pelvis. The two forefeet land later,
+        # one slightly ahead of the other, then fold while the spine extends.
+        gather=np.cos(t-.40)
+        root[:]=[.012*np.sin(t),-.09+.046*np.sin(t-.65),.024*np.sin(t)]
+        angle("pelvis",[-.22*gather,.052*wave,.045*wave])
+        angle("spine",[.44*gather,-.071*wave,.04*np.sin(t-.45)])
+        angle("chest",[-.13*np.sin(t+.78),.055*wave,-.046*wave])
+        angle("neck",[-.075*gather,0,.016*wave])
+        angle("head",[-.046*np.sin(t-.70),0,0])
+        for label,offset in [("hindL",.09),("hindR",0),("foreL",.58),("foreR",.49)]:
+            fore=label.startswith("fore")
+            step=(phase+offset)%1
+            stance=.34 if fore else .37
+            stride=3.05*.54
+            feet[label][2]+=.032 if fore else .020
+            if step<stance:
+                feet[label][2]+=stride*(stance*.5-step)
+            else:
+                u=(step-stance)/(1-stance)
+                smooth=u*u*(3-2*u)
+                feet[label][2]+=stride*(stance*(smooth-.5)-(1-stance)*u*(1-u)*(1-2*u))
+                lift=np.sin(np.pi*u)**2
+                feet[label][1]+=(.16 if fore else .21)*lift*(1.20-.4*u)
+                wrist_pitch[label]=(.68 if fore else -.67)*lift
+                pad_pitch[label]=.34*lift*np.cos(np.pi*u)
+    elif motion in ("walk","trot"):
         running=motion=="trot"
         root[:]=[.017*np.sin(t+.45),-.021+(.038 if running else .014)*np.cos(2*t-.22),0]
-        angle("pelvis",[.018*np.cos(2*t),.038*wave,.024*np.sin(t+.45)])
-        angle("spine",[.058*np.sin(2*t-.32) if running else -.012*np.sin(2*t),-.065*wave,-.040*np.sin(t+.45)])
-        angle("chest",[-.016*np.cos(2*t),.042*wave,.028*np.sin(t-.25)])
+        angle("pelvis",[.038*np.cos(2*t),.108*wave,.072*np.sin(t+.45)])
+        angle("spine",[.12*np.sin(2*t-.32) if running else -.065*np.sin(2*t),-.16*wave,-.115*np.sin(t+.45)])
+        angle("chest",[-.046*np.cos(2*t),-.04*np.sin(t-.2),.084*np.sin(t-.25)])
         angle("neck",[.025*np.cos(2*t-.55),-.022*wave,-.017*np.sin(t)])
+        # Move weight towards the supporting pads as the opposite shoulder swings.
+        # The pad targets below remain in ground space while the body passes over them.
+        shift=np.cos(t-1.05)
+        root[0]+=(.010 if running else .020)*shift
+        angle("head",[-.016*np.cos(2*t-.60),.018*np.sin(t-.2),-.025*shift])
         # Lateral-sequence walk: each hind foot precedes the forefoot on that side.
-        offsets=[("foreL",0),("hindL",.5 if running else .22),("foreR",.5),("hindR",0 if running else .72)]
+        offsets=[("foreL",0),("hindL",.54 if running else .22),("foreR",.5),("hindR",.04 if running else .72)]
         for label,offset in offsets:
             step=(phase+offset)%1
             contact=.48 if running else .60
@@ -82,6 +139,7 @@ def frame(motion,phase):
                 feet[label][2]+=-reach*.5+reach*smooth-travel*(1-contact)*swing*(1-swing)*(1-2*swing)
                 feet[label][1]+=(.13 if running else .085)*np.sin(np.pi*swing)**2
                 lift=np.sin(np.pi*swing)**2
+                feet[label][0]+=(1 if label.endswith("R") else -1)*(.018 if running else .012)*lift
                 wrist_pitch[label]=.32*lift
                 pad_pitch[label]=.28*lift*np.cos(np.pi*swing)
             if label.startswith("hind"):
@@ -93,7 +151,9 @@ def frame(motion,phase):
     elif motion=="scratch":
         # Solve each paw target before skinning. The planted pads never rotate through the rug.
         root[:]=[.012*wave,-.10,.03]
-        angle("spine",[-.05,0,0]);angle("chest",[.22,.025*wave,0])
+        angle("pelvis",[.035*np.cos(2*t),-.045*wave,.055*wave])
+        angle("spine",[-.05+.06*np.cos(2*t),.095*wave,-.105*wave])
+        angle("chest",[.22,.07*wave,-.06*wave])
         angle("neck",[.14,0,0]);angle("head",[-.13,.035*wave,0])
         for label in ("hindL","hindR"):
             feet[label][1]+=.006
@@ -110,11 +170,13 @@ def frame(motion,phase):
         chest=ease(.24,.76) if entering else 1
         head=ease(.47,.93) if entering else 1
         curl=ease(.27,1) if entering else 1
-        breath=0 if entering else wave
-        root[:]=[0,-.325*haunch+.004*breath,.028*chest]
+        # Exhale into the tucked resting pose. Inhaling lifts the sternum
+        # away from the pads without driving the folded elbows into the floor.
+        breath=0 if entering else pulse
+        root[:]=[0,-.325*haunch+.015*chest+.006*breath,.028*chest]
         # The chest stays up as the haunches fold. The chin and lids settle last.
-        angle("spine",[-.39*haunch+.45*chest,0,0])
-        angle("chest",[.11*chest+.012*breath,.08*chest,0])
+        angle("spine",[-.39*haunch+.45*chest-.049*breath,0,0])
+        angle("chest",[.11*chest-.044*breath,.08*chest,.023*breath])
         angle("neck",[.44*head,.37*head,-.12*head])
         angle("head",[.20*head,.30*head,-.16*head])
         closed=1-.965*(ease(.60,.94) if entering else 1)
@@ -137,14 +199,18 @@ def frame(motion,phase):
             # Sniff between bites, then lower the muzzle into the centre of the saucer.
             sniff=max(0,np.cos(t))**6
             root[1]=-.073
-            angle("spine",[.23,0,0]);angle("chest",[.21,0,0])
+            angle("pelvis",[-.03*sniff,0,.027*wave])
+            angle("spine",[.26-.14*sniff,.046*wave,-.043*wave])
+            angle("chest",[.21-.065*sniff,0,0])
             angle("neck",[.63+.028*np.sin(2*t)-.14*sniff,0,0])
             angle("head",[.30-.10*sniff,.026*wave,0])
         elif motion=="breath":
             root[1]=-.045+.03*pulse
+            angle("spine",[-.10*pulse,0,0])
             angle("chest",[-.13*pulse,0,0]);angle("head",[-.06*pulse,0,0])
         elif motion=="shoulders":
             root[:]=[.022*np.sin(t),-.05+.031*wave,0]
+            angle("spine",[.052*wave,.065*np.cos(t),-.09*np.cos(t)])
             angle("chest",[-.10*wave,0,.15*np.cos(t)])
             angle("neck",[.045*wave,0,-.07*np.cos(t)])
         elif motion=="stretch":
@@ -162,7 +228,8 @@ def frame(motion,phase):
             depth=(ease(.06,.44)-ease(.56,.92)) if motion=="pushUp" else .62+.025*wave
             root[1]=-.025-.22*depth
             root[2]=.030*depth
-            angle("spine",[.035+.095*depth,0,0]);angle("chest",[.055*depth,0,0])
+            hold=.055*wave if motion=="plank" else 0
+            angle("spine",[.035+.14*depth-hold,0,0]);angle("chest",[.09*depth-hold,0,0])
             angle("neck",[.09-.10*depth,0,0])
             for label,p in feet.items():p[2]+=.075 if label.startswith("fore") else -.16
     elif motion in ["computer","think","groom","squat"]:
@@ -177,31 +244,63 @@ def frame(motion,phase):
             for label in feet:
                 if label.startswith("hind"): wrist_pitch[label]=-.43*sit
         if motion=="computer":
+            angle("spine",[-.29+.044*np.cos(2*t),.105*wave,-.084*wave])
+            angle("chest",[-.15+.055*np.cos(2*t),.05*wave,.035*wave])
             angle("neck",[.42,0,0])
             angle("head",[.49+.042*wave,-.035,.024*wave])
             for i,side in enumerate(["L","R"]):
                 feet["fore"+side][1:]=[.304+.016*wave*(-1)**i,.59]
         elif motion=="groom":
-            feet["foreL"][1:]=[.53+.023*wave,.60];angle("head",[.39+.075*wave,-.35,.13])
-        elif motion=="think":angle("head",[-.12,.19,.11])
+            wipe=ease(.18,.50)-ease(.58,.93)
+            angle("pelvis",[-.028*wipe,.036*wipe,0])
+            angle("spine",[-.29+.15*wipe,-.18*wipe,.12*wipe])
+            angle("chest",[-.15+.079*wipe,-.10*wipe,.06*wipe])
+            feet["foreL"][1:]=[.48+.13*wipe,.60-.045*wipe]
+            angle("head",[.37+.12*wipe,-.26-.13*wipe,.10+.10*wipe])
+        elif motion=="think":
+            angle("spine",[-.29-.067*wave,.115*pulse,.052*wave])
+            angle("chest",[-.15-.042*wave,.055*pulse,0])
+            angle("head",[-.12,.19,.11])
         for label,p in feet.items():
             if label.startswith("hind") and motion!="squat":p[2]+=.12
     elif motion=="pounce":
-        flight=np.sin(np.pi*phase)
-        angle("spine",[-.14*flight,0,0]);angle("neck",[.10*flight,0,0])
+        load=ease(0,.10)-ease(.10,.25)
+        tuck=ease(.18,.42)-ease(.54,.78)
+        reach=ease(.39,.67)-ease(.74,.92)
+        land=ease(.73,.86)-ease(.86,1)
+        root[:]=[0,-.094*load-.076*land,-.047*load+.036*land]
+        angle("pelvis",[-.13*load+.12*reach,0,0])
+        angle("spine",[-.25*tuck+.22*reach,-.05*tuck,.045*land])
+        angle("chest",[.13*land-.10*reach,0,0])
+        angle("neck",[.08*tuck-.095*land,0,0])
         for label,p in feet.items():
             fore=label.startswith("fore")
-            p[1]+=(.09 if fore else .16)*flight
-            p[2]+=(.24 if fore else -.17)*flight
-            wrist_pitch[label]=(-.25 if fore else .40)*flight
+            p[1]+=(.12*tuck if fore else .20*tuck+.06*reach)
+            p[2]+=(.25*reach-.055*tuck if fore else .14*tuck-.20*reach)
+            wrist_pitch[label]=(.46*tuck-.23*reach if fore else -.56*tuck+.27*reach)
     elif motion=="play":
-        root[1]=-.11+.04*pulse
-        feet["foreR"][1:]=[.08+.064*pulse,.38+.27*pulse]
-        angle("head",[.25,.14,0])
+        strike=ease(.22,.50)-ease(.51,.89)
+        root[:]=[-.040*pulse,-.08-.036*strike,.046*strike]
+        feet["foreR"][1:]=[.076+.10*np.sin(np.pi*strike)**2,.38+.34*strike]
+        angle("spine",[.12*strike,.18*strike,-.11*strike])
+        angle("chest",[.09*strike,.08*strike,-.07*strike])
+        angle("head",[.19+.055*strike,.09-.08*strike,0])
     elif motion=="purr":
+        root[:]=[.015*pulse,-.020*pulse,0]
+        angle("spine",[-.087*pulse,.06*wave,-.088*pulse])
+        angle("chest",[-.035*pulse,0,-.04*pulse])
         angle("head",[-.16,.10*wave,-.14*pulse]);closed=.65-.15*pulse
-    elif motion=="talk":angle("head",[.07*wave,.06*wave,.04*np.cos(t)])
-    elif motion=="scan":angle("head",[-.12,.45*wave,0])
+    elif motion=="talk":
+        # A short nod with a listening pause between phrases.
+        nod=ease(.08,.26)-ease(.28,.49)
+        angle("spine",[.11*nod,.067*wave,-.045*wave])
+        angle("chest",[.055*nod,.045*wave,0])
+        angle("head",[.10*nod-.023*wave,.07*wave,.036*pulse])
+        angle("earR",[0,.095*(ease(.43,.60)-ease(.78,.97)),0])
+    elif motion=="scan":
+        angle("spine",[-.04*pulse,.19*np.sin(t-.28),.055*wave])
+        angle("chest",[-.04*pulse,.11*np.sin(t-.12),0])
+        angle("head",[-.12,.39*wave,0])
     else:
         # Ears localize the sound first. The eyes/head follow and linger before returning.
         glance=ease(.19,.34)-ease(.61,.83)
@@ -209,17 +308,16 @@ def frame(motion,phase):
         flick=ease(.73,.77)-ease(.77,.84)
         angle("earR",[.032*flick,.34*ear_turn,-.11*flick])
         angle("earL",[-.03*ear_turn,.085*glance,.055*glance])
-        angle("chest",[-.012*np.sin(2*t),0,0])
+        angle("spine",[-.054*np.sin(2*t),.142*glance,.047*glance])
+        angle("chest",[-.040*np.sin(2*t-.18),.074*glance,-.026*glance])
         angle("neck",[.019*np.sin(2*t),.052*glance,0])
         angle("head",[-.044*glance,.20*glance,.074*glance])
     for i in range(len(TAIL)-1):
-        sway=1-curl*.9
-        tail_phase=0 if motion=="settle" else t
-        angle("tail"+str(i),[sway*.032*np.sin(tail_phase-i*.56),
-                             sway*.061*np.sin(tail_phase-i*.47),0])
+        angle("tail"+str(i),np.array(tail_angles(motion,0 if motion=="settle" else phase,i))*(1-curl))
     for side,offset in [("L",0),("R",np.pi)]:
-        sweep=.22 if motion=="trot" else .14 if motion in ("scratch","walk") else .025
-        angle("blade"+side,[sweep*np.sin(t+offset),0,.025*np.cos(t+offset)])
+        sweep=.29 if motion=="gallop" else .22 if motion=="trot" else .14 if motion in ("scratch","walk") else .025
+        shoulder_phase=t+(offset*.18 if motion=="gallop" else offset)
+        angle("blade"+side,[sweep*np.sin(shoulder_phase),0,.025*np.cos(shoulder_phase)])
     # Solve toward room-space pads after the body shifts above the supporting legs.
     rotations=Rotation.from_euler("xyz",angles).as_matrix()
     world=rotations.copy();pos=local.copy();pos[0]+=root
@@ -238,7 +336,13 @@ def frame(motion,phase):
             neutral=parent@rotations[i]
             axis=neutral@(np.asarray(TAIL[k+1])-TAIL[k])
             axis/=np.linalg.norm(axis)
-            target=np.array(direction)/np.linalg.norm(direction)
+            target=np.array(direction)
+            if not entering:
+                # Keep the heavy base wrapped; lift and release the last links.
+                tip=(k/(len(directions)-1))**2
+                lift=(1-np.cos(t))*.5
+                target+=tip*np.array([.036*wave,.053*lift,.012*wave])
+            target/=np.linalg.norm(target)
             cross=np.cross(axis,target)
             sine=np.linalg.norm(cross)
             if sine>1e-8:
@@ -272,7 +376,7 @@ def frame(motion,phase):
 
 
 def make_clips():
-    periods=dict(pounce=.46,scratch=1.04,idle=6.4,walk=.8,trot=.54,sleep=4.2,eat=1.25,groom=1.1,computer=1.0,purr=2.2,
+    periods=dict(pounce=.46,scratch=1.04,idle=6.4,walk=.8,trot=.54,gallop=.54,sleep=4.2,eat=1.25,groom=1.1,computer=1.0,purr=2.2,
                  play=.95,talk=1.3,think=3.8,scan=3.8,squat=2.2,pushUp=2.2,plank=3.2,
                  yoga=3.6,stretch=4.2,curl=4.8,breath=4.0,shoulders=2.8)
     clips={name:dict(seconds=seconds,frames=[frame(name,i/24) for i in range(24)]) for name,seconds in periods.items()}
