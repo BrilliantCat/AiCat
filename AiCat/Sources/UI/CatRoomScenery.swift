@@ -141,7 +141,8 @@ enum CatRoomScenery {
             }
         }
         geometry.materials = materials
-        let room = RoomNode(geometry: geometry)
+        let room = RoomNode()
+        room.geometry = geometry
         room.updateRug(at: date)
         room.observeClock()
         room.name = "SittingRoom"
