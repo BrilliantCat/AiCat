@@ -2,7 +2,7 @@ import Foundation
 
 /// A single ball in floor coordinates (X, Z). Its motion is independent of the kitten's skeleton.
 struct CatBallGame {
-    enum Phase { case idle, chasing, intercepting, braking, batting, rollingAway }
+    enum Phase { case idle, waiting, chasing, intercepting, braking, batting, rollingAway }
     static let radius: Float = 0.095
     static let runSpeed: Float = 3.35
     private static let paw = SIMD2<Float>(0.163, 0.72)
@@ -30,6 +30,7 @@ struct CatBallGame {
         return 1.68 * flight * (1 - flight)
     }
     private var repeats = false
+    private var guided = false
     private var approach = SIMD2<Float>(0, 1)
 
     private func length(_ offset: SIMD2<Float>) -> Float {
@@ -61,6 +62,32 @@ struct CatBallGame {
 
     mutating func stop() { self = Self() }
 
+    mutating func startGuided(at cat: SIMD2<Float>, facing yaw: Float) {
+        self = Self()
+        position = cat
+        heading = yaw
+        ball = Self.onRug(cat + rotatedPaw)
+        guided = true
+        phase = .waiting
+    }
+
+    mutating func guide(to target: SIMD2<Float>) {
+        let next = Self.onRug(target)
+        if guided && next == ball { return }
+        ball = next
+        guided = true
+        repeats = false
+        velocity = .zero
+        if phase == .intercepting { return }
+        if phase == .batting || phase == .waiting {
+            if length(ball - position - rotatedPaw) <= Self.radius { return }
+        }
+        chooseApproach(to: ball)
+        fastThrow = length(ball - position) > 1.8
+        battingTime = 0
+        phase = .chasing
+    }
+
     mutating func throwBall(towards target: SIMD2<Float>, tempo: Float = 2.2) {
         let end = Self.onRug(target)
         // With exponential drag the time integral of velocity is the throw distance.
@@ -89,7 +116,7 @@ struct CatBallGame {
     }
 
     mutating func advance(by dt: Float) {
-        guard phase != .idle, dt > 0 else { return }
+        guard phase != .idle, phase != .waiting, dt > 0 else { return }
         leapTime = max(0, leapTime - dt)
         let decay = exp(-drag * dt)
         ball += velocity * ((1 - decay) / drag)
@@ -134,7 +161,7 @@ struct CatBallGame {
             battingTime += dt
             if previousTime < 0.46 && battingTime >= 0.46 {
                 hits += 1
-                if repeats || fastThrow {
+                if !guided && (repeats || fastThrow) {
                     drag = 2.2
                     velocity = (nextTarget - ball) * drag
                 }
@@ -143,7 +170,7 @@ struct CatBallGame {
                 if repeats {
                     chooseApproach(to: ball + velocity / drag)
                     phase = .chasing
-                } else { phase = .rollingAway }
+                } else { phase = guided ? .waiting : .rollingAway }
             }
             return
         }

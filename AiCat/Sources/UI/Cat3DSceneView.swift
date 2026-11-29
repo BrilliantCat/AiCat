@@ -443,6 +443,7 @@ public struct Cat3DSceneView: UIViewRepresentable {
         private var speed: Float = 0
         private var previousFrame: CFTimeInterval?
         private var holdingCat = false
+        private var ballTouch: CGPoint?
         enum Visit { case mouse, scratch, sofa, pouf, window, hide, leaveHide, nudge, recall, descend }
         private let placeMemory = CatPlaceMemory()
         private var restingPlace: CatRestPlace? {
@@ -485,6 +486,7 @@ public struct Cat3DSceneView: UIViewRepresentable {
         }
 
         func resetGame() {
+            ballTouch = nil
             if game.phase != .idle { traveller?.simdPosition.y = 0 }
             game.stop()
             toy?.isHidden = true
@@ -508,12 +510,15 @@ public struct Cat3DSceneView: UIViewRepresentable {
             let alpha = dt.map { 1 - exp(-5 * $0) } ?? 1
             // At the rear wall the top ray must stay below Y=6. Cap horizontal
             // coverage separately for landscape and for resizes during a throw.
-            let maxSlope = min(0.62, 0.56 / aspect)
+            // Staggered rows of floorboards share only X = -6...7.5.
+            // Reserve a bevel margin and enough half-width for the farthest visible row.
+            let floorHalfWidth: Float = 5.85
+            let maxSlope = min(0.62, floorHalfWidth / (10.9 * aspect))
             let foreground = min(1, max(0, position.z / 2.6))
             let searching = visit == .hide && arrived
             let desiredSlope = min(maxSlope, playing || searching ? 0.62 : 0.53 + 0.09 * foreground)
             verticalSlope = min(maxSlope, verticalSlope + (desiredSlope - verticalSlope) * alpha)
-            let panLimit = max(0, 6.88 - 10.9 * verticalSlope * aspect)
+            let panLimit = max(0, floorHalfWidth - 10.9 * verticalSlope * aspect)
             // Follow the kitten first; a distant throw leads the camera by at most half a body.
             let lead = playing ? min(0.42, max(-0.42, (ballX - position.x) * 0.24)) : 0
             var desiredX = position.x * (playing || visit == .hide || visit == .leaveHide ? 0.94 : 0.52 + 0.44 * foreground) + lead
@@ -526,6 +531,9 @@ public struct Cat3DSceneView: UIViewRepresentable {
             let fov = CGFloat(2 * atan(verticalSlope) * 180 / Float.pi)
             if abs(camera.fieldOfView - fov) > 0.008 { camera.fieldOfView = fov }
             if abs(cameraNode.position.x - focusX) > 0.0004 { cameraNode.position.x = focusX }
+            if let ballTouch, let toy, moveToy(to: ballTouch, in: view) {
+                toy.simdPosition = [game.ball.x, CatBallGame.radius, game.ball.y]
+            }
         }
 
         func startClock() {
@@ -573,10 +581,10 @@ public struct Cat3DSceneView: UIViewRepresentable {
             var toyDirection: SIMD2<Float>?
             let position = SIMD2<Float>(traveller.simdPosition.x, traveller.simdPosition.z)
             if parent.inRoom && baseMotion == .play && game.phase == .idle && !holdingCat {
-                game.start(at: position, facing: traveller.eulerAngles.y, repeats: true)
+                game.startGuided(at: position, facing: traveller.eulerAngles.y)
             }
             if game.phase != .idle, let toy {
-                let before = game.ball
+                let before = toy.isHidden ? game.ball : SIMD2(toy.simdPosition.x, toy.simdPosition.z)
                 if !holdingCat { game.advance(by: dt) }
                 let delta = game.ball - before
                 if simd_length_squared(delta) > 0.00000001 {
@@ -598,10 +606,11 @@ public struct Cat3DSceneView: UIViewRepresentable {
                 case .chasing, .braking: motion = CatMotion.gait(speed: pace)
                 case .intercepting: motion = .pounce
                 case .batting: motion = .play
-                case .rollingAway, .idle: motion = .idle
+                case .waiting, .rollingAway, .idle: motion = .idle
                 }
                 strideRate = pace / (motion.strideSpeed ?? 1)
                 if game.leapPhase != nil { motion = .pounce }
+                if game.phase == .waiting && baseMotion != .play && ballTouch == nil { resetGame() }
             } else if parent.inRoom && parent.requestedMotion == nil && baseMotion != .sleep && !holdingCat {
                 rest -= dt
                 if destination == nil && rest <= 0 && parent.isRoaming &&
@@ -948,24 +957,26 @@ public struct Cat3DSceneView: UIViewRepresentable {
             }
         }
 
-        private func moveToy(to point: CGPoint, in view: SCNView, tempo: Float = 2.2) {
-            guard !parent.reduceMotion, parent.requestedMotion == nil, baseMotion != .sleep else { return }
+        @discardableResult
+        private func moveToy(to point: CGPoint, in view: SCNView) -> Bool {
+            guard !parent.reduceMotion, parent.requestedMotion == nil, baseMotion != .sleep else { return false }
             let near = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 0))
             let far = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 1))
             let dy = far.y - near.y
-            guard dy < -0.001 else { return }
-            let t = -near.y / dy
-            guard (0...1).contains(t) else { return }
+            guard dy < -0.001 else { return false }
+            let t = (CatBallGame.radius * CatRoomScenery.kittenScale - near.y) / dy
+            guard (0...1).contains(t) else { return false }
             let target = SIMD2(near.x + (far.x - near.x) * t, near.z + (far.z - near.z) * t)
-            guard CatRoomScenery.rugX.contains(target.x), CatRoomScenery.rugZ.contains(target.y), let traveller else { return }
-            guard visit != .hide && visit != .leaveHide else { return }
+            guard ballTouch != nil || (CatRoomScenery.rugX.contains(target.x) && CatRoomScenery.rugZ.contains(target.y)), let traveller else { return false }
+            guard visit != .hide && visit != .leaveHide else { return false }
             endVisit()
             destination = nil
             if game.phase == .idle {
-                game.start(at: SIMD2(traveller.simdPosition.x, traveller.simdPosition.z),
-                           facing: traveller.eulerAngles.y, target: target / CatRoomScenery.kittenScale,
-                           repeats: baseMotion == .play, tempo: tempo)
-            } else { game.throwBall(towards: target / CatRoomScenery.kittenScale, tempo: tempo) }
+                game.startGuided(at: SIMD2(traveller.simdPosition.x, traveller.simdPosition.z),
+                                 facing: traveller.eulerAngles.y)
+            }
+            game.guide(to: target / CatRoomScenery.kittenScale)
+            return true
         }
         
         // ПОГЛАЖИВАНИЕ СВАЙПОМ: плавное мурчание и тактильный отклик
@@ -975,14 +986,18 @@ public struct Cat3DSceneView: UIViewRepresentable {
             if gesture.state == .began {
                 // UIKit recognises a pan after movement. Hit-test the initial contact.
                 let translation = gesture.translation(in: view)
-                holdingCat = hitsCat(CGPoint(x: point.x - translation.x, y: point.y - translation.y), in: view)
+                let origin = CGPoint(x: point.x - translation.x, y: point.y - translation.y)
+                holdingCat = hitsCat(origin, in: view)
                 if holdingCat { resetGame() }
+                else if visit == nil && moveToy(to: origin, in: view) { ballTouch = point }
             }
             guard holdingCat else {
-                if visit == nil && gesture.state == .ended {
-                    let v = gesture.velocity(in: view)
-                    let tempo = 0.9 + Float(hypot(v.x, v.y) / max(1, view.bounds.width))
-                    moveToy(to: point, in: view, tempo: tempo)
+                if ballTouch != nil {
+                    if gesture.state != .failed && gesture.state != .cancelled {
+                        ballTouch = point
+                        moveToy(to: point, in: view)
+                    }
+                    if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed { ballTouch = nil }
                 }
                 return
             }

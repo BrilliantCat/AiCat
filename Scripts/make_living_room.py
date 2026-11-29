@@ -206,6 +206,8 @@ for x in np.arange(-6.6,7,.56):
     box((x,.51,-3.026),(.032,.91,.032),(117,155,148),.004)
 box((0,.09,-3.025),(14,.18,.11),(89,117,112))
 box((0,1.05,-3.02),(14,.056,.12),(146,164,146))
+# A continuous timber backing is visible in the seams between bevelled boards.
+box((0,-.151,1.36),(14,.05,9.36),(96,69,49),0)
 for i in range(19):
     z=-3.05+i*.48
     for j in range(5):

@@ -144,6 +144,26 @@ final class AiCatTests: XCTestCase {
         XCTAssertEqual(game.phase, .idle)
     }
 
+    func testGuidedBallFollowsFingerAndStaysAfterCatch() {
+        var game = CatBallGame()
+        game.startGuided(at: .zero, facing: 0)
+        XCTAssertEqual(game.phase, .waiting)
+        for target: SIMD2<Float> in [[3, 2], [-2, 1], [1, 2]] {
+            game.guide(to: target)
+            for _ in 0..<8 {
+                game.advance(by: 1 / 30)
+                XCTAssertLessThan(simd_distance(game.ball, target), 0.00001)
+            }
+        }
+        let released = game.ball
+        for _ in 0..<360 { game.advance(by: 1 / 30) }
+        XCTAssertEqual(game.phase, .waiting)
+        XCTAssertEqual(game.ball, released)
+        XCTAssertEqual(game.hits, 1)
+        game.guide(to: [-2, 1])
+        XCTAssertEqual(game.phase, .chasing)
+    }
+
     func testRedirectDuringJumpMakesCatMissAndRecover() {
         for fps: Float in [20, 30, 60] {
             var game = CatBallGame()
